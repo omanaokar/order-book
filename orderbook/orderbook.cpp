@@ -61,6 +61,7 @@ public:
   Quantity GetFilledQuantity() const {
     return GetInitialQuantity() - GetRemainingQuantity();
   }
+  bool isFilled() const { return GetRemainingQuantity() == 0; }
   void Fill(Quantity quantity) {
     if (quantity > GetRemainingQuantity())
       throw std::logic_error(std::format(
@@ -124,5 +125,100 @@ private:
 };
 
 using Trades = std::vector<Trade>;
+
+class Orderbook {
+private:
+  struct OrderEntry {
+    OrderPointer order_{nullptr};
+    OrderPointers::iterator location_;
+  };
+
+  std::map<Price, OrderPointers, std::greater<Price>> bids_;
+  std::map<Price, OrderPointers, std::less<Price>> asks_;
+  std::unordered_map<OrderId, OrderEntry> order_;
+
+  bool CanMatch(Side side, Price price) const {
+    if (side == Side::Buy) {
+      if (asks_.empty())
+        return false;
+
+      const auto &[bestAsk, _] = *asks_.begin();
+      return price >= bestAsk;
+    } else {
+      if (bids_.empty())
+        return false;
+
+      const auto &[bestBid, _] = *bids_.begin();
+      return price <= bestBid;
+    }
+  }
+
+  Trades MatchOrders() {
+    Trades trades;
+    trades.reserve(order_.size());
+
+    while (true) {
+      if (bids_.empty() || asks_.empty()) {
+        break;
+      }
+
+      auto &[bidPrice, bids] = *bids_.begin();
+      auto &[askPrice, asks] = *asks_.begin();
+
+      if (bidPrice < askPrice)
+        break;
+
+      while (bids.size() && asks.size()) {
+        auto &bid = bids.front();
+        auto &ask = asks.front();
+
+        Quantity quantity =
+            std::min(bid->GetRemainingQuantity(), ask->GetRemainingQuantity());
+
+        bid->Fill(quantity);
+
+        ask->Fill(quantity);
+
+        if (bid->isFilled()) {
+          bids.pop_front();
+          order_.erase(bid->GetOrderId());
+        }
+
+        if (ask->isFilled()) {
+          asks.pop_front();
+          order_.erase(ask->GetOrderId());
+        }
+
+        if (bids.empty()) {
+          bids_.erase(bidPrice);
+        }
+
+        if (asks.empty()) {
+          asks_.erase(askPrice);
+        }
+
+        trades.push_back(
+            Trade{TradeInfo{bid->GetOrderId(), bid->GetPrice(), quantity},
+                  TradeInfo{ask->GetOrderId(), ask->GetPrice(), quantity}});
+      }
+    }
+
+    if (!bids_.empty()) {
+      auto &[_, bids] = *bids_.begin();
+      auto &order = bids.front();
+      if (order->GetOrderType() == OrderType::FillAndKill)
+        CancelOrder(order->GetOrderId())
+    };
+
+    if (!asks_.empty()) {
+      auto &[_, asks] = *asks_.begin();
+      auto &order = asks.front();
+      if (order->GetOrderType() == OrderType::FillAndKill)
+        CancelOrder(order->GetOrderId());
+    };
+
+    return trades;
+  }
+};
 
 int main() { return 0; }
