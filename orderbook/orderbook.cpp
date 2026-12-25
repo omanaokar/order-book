@@ -35,7 +35,7 @@ using LevelInfos = std::vector<LevelInfo>;
 
 class OrderBookLevelInfos {
 public:
-  OrderBookLevelInfos(const LevelInfos &bids, const LevelInfo &asks)
+  OrderBookLevelInfos(const LevelInfos &bids, const LevelInfos &asks)
       : bids_{bids}, asks_{asks} {}
   const LevelInfos &GetBids() const { return bids_; }
   const LevelInfos &GetAsks() const { return asks_; }
@@ -250,7 +250,7 @@ public:
       return;
     }
 
-    const auto &[order, orderIterator] = order_.at(orderId);
+    const auto [order, orderIterator] = order_.at(orderId);
     order_.erase(orderId);
 
     if (order->GetSide() == Side::Sell) {
@@ -264,7 +264,7 @@ public:
       auto price = order->GetPrice();
       auto &orders = bids_.at(price);
       orders.erase(orderIterator);
-      if (bids_.empty()) {
+      if (order_.empty()) {
         bids_.erase(price);
       }
     }
@@ -275,10 +275,44 @@ public:
       return {};
     }
 
-    const auto &[existingOrder, _] = order_.at(order.GetOrderId());
+    const auto [existingOrder, _] = order_.at(order.GetOrderId());
     CancelOrder(order.GetOrderId());
     return AddOrder(order.ToOrderPointer(existingOrder->GetOrderType()));
   }
+
+  std::size_t Size() const { return order_.size(); }
+
+  OrderBookLevelInfos GetOrderInfos() const {
+    LevelInfos bidInfos, askInfos;
+    bidInfos.reserve(order_.size());
+    askInfos.reserve(order_.size());
+
+    auto CreateLevelInfos = [](Price price, const OrderPointers &orders) {
+      return LevelInfo{
+          price, std::accumulate(
+                     orders.begin(), orders.end(), (Quantity)0,
+                     [](std::size_t runningSum, const OrderPointer &order) {
+                       return runningSum + order->GetRemainingQuantity();
+                     })};
+    };
+
+    for (const auto &[price, order] : bids_)
+      bidInfos.push_back(CreateLevelInfos(price, order));
+
+    for (const auto &[price, order] : asks_)
+      askInfos.push_back(CreateLevelInfos(price, order));
+
+    return OrderBookLevelInfos{bidInfos, askInfos};
+  }
 };
 
-int main() { return 0; }
+int main() {
+  Orderbook orderbook;
+  const OrderId orderId = 1;
+  orderbook.AddOrder(std::make_shared<Order>(OrderType::GoodTillCancel, orderId,
+                                             Side::Buy, 100, 10));
+  std::cout << orderbook.Size() << std::endl;
+  orderbook.CancelOrder(orderId);
+  std::cout << orderbook.Size() << std::endl;
+  return 0;
+}
