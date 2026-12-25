@@ -207,7 +207,7 @@ private:
       auto &[_, bids] = *bids_.begin();
       auto &order = bids.front();
       if (order->GetOrderType() == OrderType::FillAndKill)
-        CancelOrder(order->GetOrderId())
+        CancelOrder(order->GetOrderId());
     };
 
     if (!asks_.empty()) {
@@ -218,6 +218,66 @@ private:
     };
 
     return trades;
+  }
+
+public:
+  Trades AddOrder(OrderPointer order) {
+    if (order_.contains(order->GetOrderId()))
+      return {};
+
+    if (order->GetOrderType() == OrderType::FillAndKill &&
+        !CanMatch(order->GetSide(), order->GetPrice()))
+      return {};
+
+    OrderPointers::iterator iterator;
+
+    if (order->GetSide() == Side::Buy) {
+      auto &orders = bids_[order->GetPrice()];
+      orders.push_back(order);
+      iterator = std::next(orders.begin(), orders.size() - 1);
+    } else {
+      auto &orders = asks_[order->GetPrice()];
+      orders.push_back(order);
+      iterator = std::next(orders.begin(), orders.size() - 1);
+    }
+
+    order_.insert({order->GetOrderId(), OrderEntry{order, iterator}});
+    return MatchOrders();
+  }
+
+  void CancelOrder(OrderId orderId) {
+    if (!order_.contains(orderId)) {
+      return;
+    }
+
+    const auto &[order, orderIterator] = order_.at(orderId);
+    order_.erase(orderId);
+
+    if (order->GetSide() == Side::Sell) {
+      auto price = order->GetPrice();
+      auto &orders = asks_.at(price);
+      orders.erase(orderIterator);
+      if (orders.empty()) {
+        asks_.erase(price);
+      }
+    } else {
+      auto price = order->GetPrice();
+      auto &orders = bids_.at(price);
+      orders.erase(orderIterator);
+      if (bids_.empty()) {
+        bids_.erase(price);
+      }
+    }
+  }
+
+  Trades ModifyOrder(OrderModify order) {
+    if (!order_.contains(order.GetOrderId())) {
+      return {};
+    }
+
+    const auto &[existingOrder, _] = order_.at(order.GetOrderId());
+    CancelOrder(order.GetOrderId());
+    return AddOrder(order.ToOrderPointer(existingOrder->GetOrderType()));
   }
 };
 
