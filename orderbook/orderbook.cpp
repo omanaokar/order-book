@@ -85,6 +85,72 @@ void Orderbook::CancelOrderInternal(OrderId orderId) {
   OnOrderCancelled(order);
 }
 
+void Orderbook::OnOrderCancelled(OrderPointer order) {
+  UpdateLevelData(order->GetPrice(), order->GetRemainingQuantity(),
+                  LevelData::Action::Remove);
+}
+
+void Orderbook::OnOrderAdded(OrderPointer order) {
+  UpdateLevelData(order->GetPrice(), order->GetInitialQuantity(),
+                  LevelData::Action::Add);
+}
+
+void Orderbook::OnOrderMatched(Price price, Quantity quantity,
+                               bool isFullyFilled) {
+  UpdateLevelData(price, quantity,
+                  isFullyFilled ? LevelData::Action::Remove
+                                : LevelData::Action::Match);
+}
+
+void Orderbook::UpdateLevelData(Price price, Quantity quantity,
+                                LevelData::Action action) {
+  auto &data = data_[price];
+
+  data.count_ += action == LevelData::Action::Remove ? -1
+                 : action == LevelData::Action::Add  ? 1
+                                                     : 0;
+  if (action == LevelData::Action::Remove || action == LevelData::Action::Match)
+    data.quantity_ -= quantity;
+  else
+    data.quantity_ += quantity;
+
+  if (data.count_ == 0)
+    data_.erase(price);
+}
+
+bool Orderbook::CanFullyFill(Side side, Price price, Quantity quantity) const {
+  if (!CanMatch(side, price)) {
+    return false;
+  }
+
+  std::optional<Price> threshold;
+
+  if (side == Side::Buy) {
+    const auto [askPrice, _] = *asks_.begin();
+    threshold = askPrice;
+  } else {
+    const auto [bidPrice, _] = *bids_.begin();
+    threshold = bidPrice;
+  }
+
+  for (const auto &[levelPrice, levelData] : data_) {
+    if (threshold.has_value() && (side == Side::Buy && levelPrice > price) ||
+        (side == Side::Sell && levelPrice < price))
+      continue;
+
+    if ((side == Side::Buy && levelPrice > price) ||
+        (side == Side::Sell && levelPrice < price))
+      continue;
+
+    if (quantity <= levelData.quantity_)
+      return true;
+
+    quantity -= levelData.quantity_;
+  }
+
+  return false;
+}
+
 bool Orderbook::CanMatch(Side side, Price price) const {
   if (side == Side::Buy) {
     if (asks_.empty())
@@ -126,10 +192,6 @@ Trades Orderbook::MatchOrders() {
       bid->Fill(quantity);
       ask->Fill(quantity);
 
-      trades.push_back(
-          Trade{TradeInfo{bid->GetOrderId(), bid->GetPrice(), quantity},
-                TradeInfo{ask->GetOrderId(), ask->GetPrice(), quantity}});
-
       if (bid->IsFilled()) {
         bids.pop_front();
         orders_.erase(bid->GetOrderId());
@@ -139,9 +201,15 @@ Trades Orderbook::MatchOrders() {
         asks.pop_front();
         orders_.erase(ask->GetOrderId());
       }
+
+      trades.push_back(
+          Trade{TradeInfo{bid->GetOrderId(), bid->GetPrice(), quantity},
+                TradeInfo{ask->GetOrderId(), ask->GetPrice(), quantity}});
+
+      OnOrderMatched(bid->GetPrice(), quantity, bid->IsFilled());
+      OnOrderMatched(ask->GetPrice(), quantity, ask->IsFilled());
     }
 
-    // erase empty price levels only after we're done using bids and asks
     if (bids.empty())
       bids_.erase(bids_.begin());
 
@@ -207,6 +275,7 @@ Trades Orderbook::AddOrder(OrderPointer order) {
   }
 
   orders_.insert({order->GetOrderId(), OrderEntry{order, iterator}});
+  OnOrderAdded(order);
   return MatchOrders();
 }
 
