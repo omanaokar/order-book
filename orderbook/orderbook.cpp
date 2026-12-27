@@ -1,9 +1,7 @@
 #include "Orderbook.h"
 
-#include <algorithm>
 #include <chrono>
 #include <ctime>
-#include <iterator>
 #include <numeric>
 
 void Orderbook::PruneGoodForDayOrders() {
@@ -42,9 +40,9 @@ void Orderbook::PruneGoodForDayOrders() {
 
       for (const auto &[_, entry] : orders_) {
         const auto &[order, _] = entry;
-        if (order->GetOrderType() != OrderType::GoodForDay) {
+
+        if (order->GetOrderType() != OrderType::GoodForDay)
           continue;
-        }
 
         orderIds.push_back(order->GetOrderId());
       }
@@ -109,19 +107,20 @@ void Orderbook::UpdateLevelData(Price price, Quantity quantity,
   data.count_ += action == LevelData::Action::Remove ? -1
                  : action == LevelData::Action::Add  ? 1
                                                      : 0;
-  if (action == LevelData::Action::Remove || action == LevelData::Action::Match)
+  if (action == LevelData::Action::Remove ||
+      action == LevelData::Action::Match) {
     data.quantity_ -= quantity;
-  else
+  } else {
     data.quantity_ += quantity;
+  }
 
   if (data.count_ == 0)
     data_.erase(price);
 }
 
 bool Orderbook::CanFullyFill(Side side, Price price, Quantity quantity) const {
-  if (!CanMatch(side, price)) {
+  if (!CanMatch(side, price))
     return false;
-  }
 
   std::optional<Price> threshold;
 
@@ -134,8 +133,9 @@ bool Orderbook::CanFullyFill(Side side, Price price, Quantity quantity) const {
   }
 
   for (const auto &[levelPrice, levelData] : data_) {
-    if (threshold.has_value() && (side == Side::Buy && levelPrice > price) ||
-        (side == Side::Sell && levelPrice < price))
+    if (threshold.has_value() &&
+            (side == Side::Buy && threshold.value() > levelPrice) ||
+        (side == Side::Sell && threshold.value() < levelPrice))
       continue;
 
     if ((side == Side::Buy && levelPrice > price) ||
@@ -172,9 +172,8 @@ Trades Orderbook::MatchOrders() {
   trades.reserve(orders_.size());
 
   while (true) {
-    if (bids_.empty() || asks_.empty()) {
+    if (bids_.empty() || asks_.empty())
       break;
-    }
 
     auto &[bidPrice, bids] = *bids_.begin();
     auto &[askPrice, asks] = *asks_.begin();
@@ -210,11 +209,15 @@ Trades Orderbook::MatchOrders() {
       OnOrderMatched(ask->GetPrice(), quantity, ask->IsFilled());
     }
 
-    if (bids.empty())
-      bids_.erase(bids_.begin());
+    if (bids.empty()) {
+      bids_.erase(bidPrice);
+      data_.erase(bidPrice);
+    }
 
-    if (asks.empty())
-      asks_.erase(asks_.begin());
+    if (asks.empty()) {
+      asks_.erase(askPrice);
+      data_.erase(askPrice);
+    }
   }
 
   if (!bids_.empty()) {
@@ -222,14 +225,14 @@ Trades Orderbook::MatchOrders() {
     auto &order = bids.front();
     if (order->GetOrderType() == OrderType::FillAndKill)
       CancelOrder(order->GetOrderId());
-  };
+  }
 
   if (!asks_.empty()) {
     auto &[_, asks] = *asks_.begin();
     auto &order = asks.front();
     if (order->GetOrderType() == OrderType::FillAndKill)
       CancelOrder(order->GetOrderId());
-  };
+  }
 
   return trades;
 }
@@ -244,6 +247,8 @@ Orderbook::~Orderbook() {
 }
 
 Trades Orderbook::AddOrder(OrderPointer order) {
+  std::scoped_lock ordersLock{ordersMutex_};
+
   if (orders_.contains(order->GetOrderId()))
     return {};
 
@@ -262,40 +267,57 @@ Trades Orderbook::AddOrder(OrderPointer order) {
       !CanMatch(order->GetSide(), order->GetPrice()))
     return {};
 
+  if (order->GetOrderType() == OrderType::FillOrKill &&
+      !CanFullyFill(order->GetSide(), order->GetPrice(),
+                    order->GetInitialQuantity()))
+    return {};
+
   OrderPointers::iterator iterator;
 
   if (order->GetSide() == Side::Buy) {
     auto &orders = bids_[order->GetPrice()];
     orders.push_back(order);
-    iterator = std::next(orders.begin(), orders.size() - 1);
+    iterator = std::prev(orders.end());
   } else {
     auto &orders = asks_[order->GetPrice()];
     orders.push_back(order);
-    iterator = std::next(orders.begin(), orders.size() - 1);
+    iterator = std::prev(orders.end());
   }
 
   orders_.insert({order->GetOrderId(), OrderEntry{order, iterator}});
+
   OnOrderAdded(order);
+
   return MatchOrders();
 }
 
 void Orderbook::CancelOrder(OrderId orderId) {
-  std::scoped_lock orderLock{ordersMutex_};
+  std::scoped_lock ordersLock{ordersMutex_};
 
   CancelOrderInternal(orderId);
 }
 
 Trades Orderbook::ModifyOrder(OrderModify order) {
-  if (!orders_.contains(order.GetOrderId())) {
-    return {};
+  OrderType orderType;
+
+  {
+    std::scoped_lock ordersLock{ordersMutex_};
+
+    if (!orders_.contains(order.GetOrderId()))
+      return {};
+
+    const auto &[existingOrder, _] = orders_.at(order.GetOrderId());
+    orderType = existingOrder->GetOrderType();
   }
 
-  const auto [existingOrder, _] = orders_.at(order.GetOrderId());
   CancelOrder(order.GetOrderId());
-  return AddOrder(order.ToOrderPointer(existingOrder->GetOrderType()));
+  return AddOrder(order.ToOrderPointer(orderType));
 }
 
-std::size_t Orderbook::Size() const { return orders_.size(); }
+std::size_t Orderbook::Size() const {
+  std::scoped_lock ordersLock{ordersMutex_};
+  return orders_.size();
+}
 
 OrderbookLevelInfos Orderbook::GetOrderInfos() const {
   LevelInfos bidInfos, askInfos;
@@ -306,16 +328,16 @@ OrderbookLevelInfos Orderbook::GetOrderInfos() const {
     return LevelInfo{
         price,
         std::accumulate(orders.begin(), orders.end(), (Quantity)0,
-                        [](std::size_t runningSum, const OrderPointer &order) {
+                        [](Quantity runningSum, const OrderPointer &order) {
                           return runningSum + order->GetRemainingQuantity();
                         })};
   };
 
-  for (const auto &[price, order] : bids_)
-    bidInfos.push_back(CreateLevelInfos(price, order));
+  for (const auto &[price, orders] : bids_)
+    bidInfos.push_back(CreateLevelInfos(price, orders));
 
-  for (const auto &[price, order] : asks_)
-    askInfos.push_back(CreateLevelInfos(price, order));
+  for (const auto &[price, orders] : asks_)
+    askInfos.push_back(CreateLevelInfos(price, orders));
 
   return OrderbookLevelInfos{bidInfos, askInfos};
 }
