@@ -2,7 +2,7 @@
 
 #include "../Orderbook.cpp"
 
-namespace googltest = ::testing;
+namespace googletest = ::testing;
 
 enum class ActionType { Add, Modify, Cancel };
 
@@ -172,4 +172,14 @@ public:
 
     throw std::logic_error("No result specified.");
   }
+};
+
+class OrderbookTestsFixture : public googletest::TestWithParam<const char *> {
+private:
+  const static inline std::filesystem::path Root{
+      std::filesystem::current_path()};
+  const static inline std::filesystem::path TestFolder{"TestFolder"};
+
+public:
+  const static inline std::filesystem::path TestFolderPath{Root / TestFolder};
 };
