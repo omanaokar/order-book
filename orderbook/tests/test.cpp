@@ -183,3 +183,60 @@ private:
 public:
   const static inline std::filesystem::path TestFolderPath{Root / TestFolder};
 };
+
+TEST_P(OrderbookTestsFixture, OrderbookTestSuite) {
+  // Arrange
+  const auto file = OrderbookTestsFixture::TestFolderPath / GetParam();
+
+  InputHandler handler;
+  const auto [updates, result] = handler.GetInformations(file);
+
+  auto GetOrder = [](const Information &information) {
+    return std::make_shared<Order>(information.orderType_, information.orderId_,
+                                   information.side_, information.price_,
+                                   information.quantity_);
+  };
+
+  auto GetOrderModify = [](const Information &information) {
+    return OrderModify{
+        information.orderId_,
+        information.side_,
+        information.price_,
+        information.quantity_,
+    };
+  };
+
+  // Act
+  Orderbook orderbook;
+  for (const auto &update : updates) {
+    switch (update.type_) {
+    case ActionType::Add: {
+      const Trades &trades = orderbook.AddOrder(GetOrder(update));
+    } break;
+
+    case ActionType::Modify: {
+      const Trades &trades = orderbook.ModifyOrder(GetOrderModify(update));
+    } break;
+
+    case ActionType::Cancel: {
+      orderbook.CancelOrder(update.orderId_);
+    } break;
+
+    default:
+      throw std::logic_error("Unsupported update");
+    }
+  }
+
+  // Assert
+  const auto &orderbookInfos = orderbook.GetOrderInfos();
+  ASSERT_EQ(orderbook.Size(), result.allCount_);
+  ASSERT_EQ(orderbookInfos.GetBids().size(), result.bidCount_);
+  ASSERT_EQ(orderbookInfos.GetAsks().size(), result.askCount_);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Tests, OrderbookTestsFixture,
+    googletest::Values("Match_GoodTillCancel.txt", "Match_FillAndKill.txt",
+                       "Match_FillOrKill_Hit.txt", "Match_FillOrKill_Miss.txt",
+                       "Cancel_Success.txt", "Modify_Side.txt",
+                       "Match_Market.txt"));
