@@ -1,6 +1,6 @@
 #include "pch.h"
 
-#include "../Orderbook.cpp"
+#include "../Orderbook.h"
 
 namespace googletest = ::testing;
 
@@ -79,8 +79,8 @@ private:
     while ((endIndex = str.find(delimeter, startIndex)) &&
            endIndex != std::string::npos) {
       auto distance = endIndex - startIndex;
-      startIndex = endIndex + 1;
       auto column = str.substr(startIndex, distance);
+      startIndex = endIndex + 1;
       columns.push_back(column);
     }
 
@@ -141,6 +141,9 @@ public:
 
     std::string line;
     std::ifstream file{path};
+    if (!file)
+      throw std::logic_error(std::format("Cannot open {}", path.string()));
+
     while (std::getline(file, line)) {
       if (line.empty())
         break;
@@ -157,7 +160,7 @@ public:
 
         infos.push_back(update);
       } else {
-        if (!file.eof())
+        if (file.peek() != std::ifstream::traits_type::eof())
           throw std::logic_error("Result must be at the end of the file only.");
 
         Result result;
@@ -177,7 +180,7 @@ public:
 class OrderbookTestsFixture : public googletest::TestWithParam<const char *> {
 private:
   const static inline std::filesystem::path Root{
-      std::filesystem::current_path()};
+      std::filesystem::path{__FILE__}.parent_path()};
   const static inline std::filesystem::path TestFolder{"TestFolder"};
 
 public:

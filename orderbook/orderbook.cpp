@@ -1,8 +1,11 @@
 #include "Orderbook.h"
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <iterator>
 #include <numeric>
+#include <optional>
 
 void Orderbook::PruneGoodForDayOrders() {
   using namespace std::chrono;
@@ -27,9 +30,9 @@ void Orderbook::PruneGoodForDayOrders() {
     {
       std::unique_lock ordersLock{ordersMutex_};
 
-      if (shutdown_.load(std::memory_order_acquire) ||
-          shutdownConditionVariable_.wait_for(ordersLock, till) ==
-              std::cv_status::no_timeout)
+      if (shutdownConditionVariable_.wait_for(ordersLock, till, [this] {
+            return shutdown_.load(std::memory_order_acquire);
+          }))
         return;
     }
 
@@ -39,7 +42,7 @@ void Orderbook::PruneGoodForDayOrders() {
       std::scoped_lock ordersLock{ordersMutex_};
 
       for (const auto &[_, entry] : orders_) {
-        const auto &[order, _] = entry;
+        const auto &order = entry.order_;
 
         if (order->GetOrderType() != OrderType::GoodForDay)
           continue;
@@ -209,29 +212,25 @@ Trades Orderbook::MatchOrders() {
       OnOrderMatched(ask->GetPrice(), quantity, ask->IsFilled());
     }
 
-    if (bids.empty()) {
-      bids_.erase(bidPrice);
-      data_.erase(bidPrice);
-    }
+    if (bids.empty())
+      bids_.erase(bids_.begin());
 
-    if (asks.empty()) {
-      asks_.erase(askPrice);
-      data_.erase(askPrice);
-    }
+    if (asks.empty())
+      asks_.erase(asks_.begin());
   }
 
   if (!bids_.empty()) {
     auto &[_, bids] = *bids_.begin();
     auto &order = bids.front();
     if (order->GetOrderType() == OrderType::FillAndKill)
-      CancelOrder(order->GetOrderId());
+      CancelOrderInternal(order->GetOrderId());
   }
 
   if (!asks_.empty()) {
     auto &[_, asks] = *asks_.begin();
     auto &order = asks.front();
     if (order->GetOrderType() == OrderType::FillAndKill)
-      CancelOrder(order->GetOrderId());
+      CancelOrderInternal(order->GetOrderId());
   }
 
   return trades;
@@ -241,7 +240,10 @@ Orderbook::Orderbook()
     : ordersPruneThread_{[this] { PruneGoodForDayOrders(); }} {}
 
 Orderbook::~Orderbook() {
-  shutdown_.store(true, std::memory_order_release);
+  {
+    std::scoped_lock ordersLock{ordersMutex_};
+    shutdown_.store(true, std::memory_order_release);
+  }
   shutdownConditionVariable_.notify_one();
   ordersPruneThread_.join();
 }
@@ -320,6 +322,8 @@ std::size_t Orderbook::Size() const {
 }
 
 OrderbookLevelInfos Orderbook::GetOrderInfos() const {
+  std::scoped_lock ordersLock{ordersMutex_};
+
   LevelInfos bidInfos, askInfos;
   bidInfos.reserve(orders_.size());
   askInfos.reserve(orders_.size());

@@ -1,0 +1,4 @@
+A S GoodTillCancel 100 5 1
+A S GoodTillCancel 105 5 2
+A B Market 0 8 3
+R 1 0 1
