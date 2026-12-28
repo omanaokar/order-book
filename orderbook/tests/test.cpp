@@ -132,4 +132,44 @@ private:
 
     return ToNumber(str);
   }
+
+public:
+  std::tuple<Informations, Result>
+  GetInformations(const std::filesystem::path &path) const {
+    Informations infos;
+    infos.reserve(1'000);
+
+    std::string line;
+    std::ifstream file{path};
+    while (std::getline(file, line)) {
+      if (line.empty())
+        break;
+
+      const bool isResult = line.at(0) == 'R';
+      const bool isUpdate = !isResult;
+
+      if (isUpdate) {
+        Information update;
+
+        auto isValid = TryParseInformation(line, update);
+        if (!isValid)
+          throw std::logic_error(std::format("Invalid update: {}", line));
+
+        infos.push_back(update);
+      } else {
+        if (!file.eof())
+          throw std::logic_error("Result must be at the end of the file only.");
+
+        Result result;
+
+        auto isValid = TryParseResult(line, result);
+        if (!isValid)
+          continue;
+
+        return {infos, result};
+      }
+    }
+
+    throw std::logic_error("No result specified.");
+  }
 };
